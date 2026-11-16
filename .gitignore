@@ -1,0 +1,12 @@
+node_modules/
+.venv/
+__pycache__/
+.pytest_cache/
+.env
+*.sqlite3
+frontend/dist/
+backend/data/
+.env.*
+!.env.example
+.vercel/
+*.sqlite3-*

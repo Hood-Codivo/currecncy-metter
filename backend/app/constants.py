@@ -1,0 +1,1 @@
+CURRENCIES = ['EUR','USD','GBP','JPY','CHF','CAD','AUD','NZD']

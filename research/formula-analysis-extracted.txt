@@ -1,0 +1,375 @@
+Currency Strength Meter Formulas and
+Build Architecture
+The YouTube playlist you linked (PLkKXeGegaatNAzbY5NHPp7g4OVv9R6siW) was inaccessible
+during lookup, so the creator's identity, video titles, and exact proprietary code or spreadsheet
+cannot be verified1. Even without seeing that specific video, practitioner guides, broker
+education articles, and indicator specifications show that price-based Currency Strength
+Meters (CSMs) almost universally share the same mathematical core: compute a standardized
+price return or momentum score for each currency pair in a basket, keep the score positive
+when the target currency is the base currency and invert it when it is the quote currency, and
+average those signed scores across every pair containing that currency3.
+In the most widely taught percentage-change design—described in trading blogs like
+ChartSnipe—the strength of the US dollar across its seven major pairs relative to a session or
+daily open is computed as4:
+
+
+
+
+Depending on what visual display the creator showed in the video, the underlying formula
+almost certainly matches one of four price-based methods—basket percentage change or
+Rate of Change (ROC)3, bounded technical oscillators (such as 14-period RSI or MACD)7,
+volatility-normalized multi-horizon momentum6, or a multiplicative currency ratio8—unless the
+meter was built as a non-price fundamental scorecard11. Note that available technical
+specifications trace to trading blogs, broker educational articles, and commercial indicator
+vendors rather than peer-reviewed finance studies, and those sources consistently treat
+price-based CSMs as lagging or contemporaneous confirmation tools rather than standalone
+buy/sell triggers4.
+
+Identifying Which Formula Appears in the Video
+YouTube tutorials that walk through building a CSM cover several toolchains, including Excel
+spreadsheets with real-time data13, TradingView chart expressions or Pine Script8, Python
+scripts connected to MetaTrader 517, and MQL4/MQL5 code18, alongside beginner
+walkthroughs from channels such as Blueberry Markets20, Leading Forex21, and Lux Trading
+Firm22. Because the exact video in your playlist cannot be inspected1, the fastest way to identify
+the creator's formula is to match the numbers and chart type shown on screen against the
+documented families below.
+
+
+ On-Screen Output         Likely Underlying        Typical Platform        Reference Pattern
+ Cue                      Formula
+ Small percentages        Average % change        Web dashboard /         Session-open %
+ (e.g., +0.62% to         from session or         Excel                   average with
+ -0.68%)                  daily open across 7                             base/quote sign
+                          pairs                                           flip4
+
+ Ranked currency          Fixed-period Rate       Excel with              Weekly ROC pair
+ pairs with               of Change (e.g., 4,     TradingView ROC         sorting8
+ multi-week %             15, or 30 weeks)
+ numbers
+
+
+ Bounded readings         Averaged 14-period      MT4 / MT5 (MQL4 /       Oscillator-normaliz
+ (0–100, 0–10, or         RSI, Stochastic, CCI,   MQL5)                   ed multi-pair
+ -100 to +100)            MACD, or                                        meter7
+                          slope-weighted
+                          MAs
+
+
+ Pair exposure            Multi-horizon price     Web methodology /       Volatility-normalize
+ scores (e.g., +18.00)    change divided by       custom engine           d blend with Base -
+ and pair differential    range baseline,                                 Quote heatmap6
+ grid                     weighted and
+                          clipped
+
+
+ Single line graph        Multiplicative          TradingView symbol      User-contributed
+ directly in              product across a        bar                     basket ratio
+ TradingView              currency's pairs                                expression8
+                          (1/Pair when quote)
+
+
+ Macro currency           Fundamental data        Fundamental             Non-price macro
+ cards without pair       and interest-rate       scorecard               bias scoring11
+ averages                 differentials
+
+
+The Core Formulas Behind a Currency Strength Meter
+The Base-Versus-Quote Sign Rule
+A single exchange rate such as EUR/USD only measures two currencies against one another; a
+rising chart does not reveal whether the euro is broadly strengthening or the dollar is broadly
+weakening6. To isolate each currency individually, a CSM typically tracks the 8 major currencies
+(USD, EUR, GBP, JPY, CHF, CAD, AUD, NZD), giving 7 major pairs per currency (and optionally
+extending to secondary or exotic crosses)3. Every pair's score feeds two currencies in opposite
+directions according to quote convention3.
+ Pair Movement            Market Meaning          Base Currency           Quote Currency
+ (BASE/QUOTE)                                     Contribution            Contribution
+
+
+ Positive pair change     Base strengthened       Positive (+)3           Negative (-)3
+ or score                 relative to quote
+
+
+ Negative pair            Quote                   Negative (-)3           Positive (+)3
+ change or score          strengthened
+                          relative to base
+
+Formula 1: Average Percentage Change Across the Pair Basket
+In the baseline percentage-return meter, each pair's price change is measured from a common
+
+reference price—such as the daily open, session open, or a candle     bars back—and averaged
+across all    available pairs containing the target currency3:
+
+
+
+
+Here,                                                      is the raw decimal price return of pair
+ ,           when the target currency is the base, and             when it is the quote3. As
+noted in an MQL4 Expert Advisor specification (CSMeter-EA), if a broker omits any pair from a
+basket—especially when including exotics like USD/ZAR, USD/TRY, or EUR/SEK—        must adapt
+                                                        3
+dynamically to divide only by the pairs actually present .
+Builders implementing this equation from online code snippets should guard against two
+common arithmetic pitfalls documented by practitioners. First, simple sign negation (-a%)
+when flipping a quote-side pair is only a small-move approximation8. As trader Francois Marais
+
+pointed out on Rayner Teo's blog, if USD/JPY rises by                  , the exact inverse
+percentage change for JPY/USD is8:
+
+
+
+
+While the gap between -2.24% and -2.19% is negligible for small intraday swings, exact
+inversion prevents distortion over multi-week horizons or high-volatility exotic crosses8.
+Second, watch out for double-scaling units: the CSMeter-EA specification writes
+[[(C1)+(C2)+...] / N] × 100, yet plugs already-scaled percentage numbers (+2.5%, +5%, -2%, -1%,
++3%) into that formula, summing to -3.5, dividing by 5 to get -0.7, and multiplying by 100 a
+second time to print -70%3. Apply × 100 only if your inputs are raw decimal returns rather than
+percentage points3.
+Formula 2: Rate of Change Ranking and Multiplicative Basket Indexes
+A spreadsheet method popularized by Rayner Teo avoids decomposing pairs into 8 separate
+currencies altogether and instead ranks currency pairs directly by their Rate of Change (ROC)
+over a chosen weekly lookback8:
+
+
+
+
+In Rayner Teo's Excel workflow, traders apply the ROC indicator on the Weekly chart and sort
+pairs from strongest to weakest using 4-week ROC for trading below the 4-hour timeframe,
+15-week ROC for strategies between the 4-hour and Weekly timeframes, and 30-week ROC
+above the Weekly timeframe8.
+To view an individual currency's strength as a live chart line inside TradingView without coding
+an indicator, practitioners also use multiplicative basket formulas entered directly into
+TradingView's symbol bar, inverting any pair (1/Pair) where the target currency appears
+second8.
+
+
+ Target Currency                                  Example TradingView Multiplicative
+                                                  Basket Expression
+
+
+ USD                                              USDJPY*USDCAD*USDCHF*1/EURUSD*1/G
+                                                  BPUSD*1/AUDUSD*1/NZDUSD
+
+
+ CHF                                              1/EURCHF*1/USDCHF*1/GBPCHF*1/AUDCH
+                                                  F*1/NZDCHF*1/CADCHF*CHFJPY
+
+
+ NOK                                              1/EURNOK*NOKJPY*NOKCHF*1/GBPNOK*1
+                                                  /AUDNOK*1/NZDNOK*1/CADNOK*1/USDNO
+                                                  K
+
+
+ HKD                                              1/USDHKD*1/CADHKD*1/CHFHKD*1/EURHK
+                                                  D*1/GBPHKD*1/AUDHKD*1/NZDHKD*1/JPYH
+                                                  KD
+
+As noted by the practitioner sharing these expressions, plotting the basket directly as a chart
+graph makes short-term inspection down to the M1 timeframe (with a paid TradingView
+subscription) easier to read than a static numeric table8.
+Formula 3: Bounded Oscillator Normalization
+Raw percentage changes can be skewed by high-impact news spikes on shorter timeframes8.
+To standardize readings across pairs and isolate individual currency momentum from
+pair-specific noise, many MT4 and MT5 meters apply bounded technical oscillators—most
+commonly a 14-period Relative Strength Index (RSI)7, while commercial tools and broker guides
+also reference MACD, CCI, RVI, MFI, Stochastic, DeMarker, Momentum, and slope-weighted
+moving averages7.
+In commercial MQL4/MQL5 descriptions, an RSI-based meter normalizes strength to a 0–100
+scale where values above 60 indicate strength and values below 40 indicate weakness9, while
+FxPro's educational guide notes other implementations rescale aggregated oscillator readings
+onto a 0–10 or -100 to +100 scale (with +50 to +100 signaling strength worth buying and -50 to
+-100 signaling weakness worth selling)7. Because commercial MT4/MT5 listings do not publish
+their exact source code9, builders recreating an oscillator meter typically choose a uniform
+bounded indicator across all pairs, invert quote-side pairs across the oscillator's midpoint
+(negating zero-centered indicators like MACD or subtracting a 0–100 RSI from 100), and
+average the results6.
+Formula 4: Multi-Horizon Volatility-Normalized Momentum and
+Heatmap Differentials
+More sophisticated quantitative engines adjust price moves for each pair's typical volatility and
+combine multiple lookback windows rather than relying on one bar count. In the documented
+Forex Vitals methodology, the EUR/USD pair score begins with completed H1 candles divided by
+a robust H1 range baseline—illustrated with a 1.1000 close, a 0.0010 (10-pip) range baseline,
+and price gains of 0.0005, 0.0012, and 0.0020 over 5, 12, and 25 H1 candles back6. Dividing
+each gain by 0.0010 produces normalized fast (0.50), medium (1.20), and slow (2.00) scores,
+which are weighted (50% slow, 30% medium, 20% fast) and scaled by 106:
+
+
+
+
+The model then adds capped adjustments for EMA alignment and recent candle persistence
+(bringing the EUR/USD pair score in that example to roughly +18.00), assigns +18.00 to EUR and
+-18.00 to USD, clips extreme pair contributions, trims the basket, and adds a breadth
+component so currencies rank highest when most of their seven relationships move together6.
+Once individual currency scores are calculated, heatmap dashboards convert them into
+actionable pair grids by subtracting the quote currency's score from the base currency's
+score6:
+
+
+
+
+For example, if GBP scores +12.0 and JPY scores -8.0, GBP/JPY displays a differential of +20.0,
+pointing to strong bullish divergence6. The commercial MQL BLUE dashboard applies the same
+Base - Quote grid arithmetic across its live scores (for instance, EUR at +2.78 minus GBP at
++0.46 yields +2.32 in the EUR/GBP cell), though its underlying single-currency scoring formula is
+proprietary24.
+
+How a Currency Strength Meter Is Built
+Across spreadsheets, scripts, and trading terminals, building a working CSM follows five
+sequential steps3:
+   1.​ Define the Currency Universe: Select the 8 major currencies (USD, EUR, GBP, JPY, CHF,
+       CAD, AUD, NZD)—and optionally metals like XAU or exotic pairs—to specify the active
+       pair matrix3.
+   2.​ Ingest Synchronized Price Data: Pull OHLC or midpoint closing prices across target
+       timeframes (M1, M5, M15, M30, H1, H4, D1, or Weekly), choosing candle-close updates or
+       throttled time intervals to manage CPU latency3.
+   3.​ Calculate Pair Scores: Apply one core engine—percentage change from session open,
+       ROC, RSI/MACD, or range-normalized momentum—uniformly to every pair3.
+   4.​ Aggregate into Currency Exposures: For each currency, sum its pair scores with +1 for
+       base pairs and -1 (or exact inverse) for quote pairs, dividing by the count of valid broker
+       pairs actually available3.
+   5.​ Render Visual Outputs: Output the scores as a ranked green/red leaderboard, a Base -
+       Quote pair heatmap matrix, or multi-line subwindow curves3.
+The choice of build environment determines how data is fetched and displayed, as summarized
+from the documented tutorials and tool specifications below.
+
+
+ Build Stack              Data Ingestion           Typical                 Documented
+                          Method                   Visualization           Scope and
+                                                                           Trade-offs
+
+
+ Excel8                   Real-time                Ranked pair or          Requires no coding
+                          spreadsheet data         currency table with     for basic ROC
+                          links or                 conditional             ranking8; supports
+                          manual/periodic          shading3                live mathematical
+                          ROC entry8                                       analysis when
+                                                                           paired with
+                                                                           real-time data
+                                                                           feeds13
+
+ TradingView / Pine       Multi-pair ratio         Direct line graph or    Plots strength
+ Script8                  formulas in the          proximity map8          directly as a chart
+                          symbol bar or Pine                               graph rather than a
+                          Script8                                          table; M1 resolution
+                                                                           requires a paid
+                                                                           TradingView
+                                                                           subscription8
+
+ Python + MT517           Downloads price         Ranked pair table17      Aimed at identifying
+                          data directly from a                             the strongest
+                          MetaTrader 5                                     currency pairs to
+                          terminal17                                       trade over a 2–3
+                                                                           day horizon17
+
+ MQL4 / MQL53             Broker symbols          Multi-line               Supports
+                          (chart pair, Market     subwindow graph,         candle-close or
+                          Watch, or all pairs)    heatmap matrix,          timed calculations
+                          across M1–D13           alerts, and history      with latency
+                                                  line5                    settings and
+                                                                           historical
+                                                                           backtesting9;
+                                                                           divisor must adjust
+                                                                           if broker omits
+                                                                           pairs3
+
+Practical Limitations and Interpretation Rules
+Practitioner guides and indicator vendors emphasize that price-based CSMs reflect movement
+that has already happened and therefore act as lagging or contemporaneous confirmation
+tools, not predictive signals4. Entering a long position solely because a currency tops the
+leaderboard frequently results in buying right before an exhaustion pullback4.
+Instead, traders apply CSM scores using the strong-versus-weak pairing rule: match the
+highest-scoring currency against the lowest-scoring currency so both sides push the
+exchange rate in the same direction4. In ChartSnipe's daily example, when AUD leads at +0.62%
+and JPY trails at -0.68%, long AUD/JPY captures maximum tailwind alignment, whereas pairing
+two strong currencies or two weak currencies typically yields flat chop4. On multi-line CSM
+charts, LiteFinance's educational guide similarly notes that when both currency lines stay inside
+a horizontal channel or move together in the same direction, the underlying pair tends to trade
+sideways5.
+
+
+ Scoring Scale            Strong / Bullish        Neutral / Balanced       Weak / Bearish
+                          Zone                    Zone                     Zone
+
+
+ Session / Daily %        Above +0.30%            -0.10% to +0.10%         -0.10% to -0.30%
+ Change4                  (clear buying);         (flat / indecisive)      (mildly offered)
+                          +0.10% to +0.30%
+                          (mildly bid)
+ RSI-Normalized          Above 60 (vendor       40 to 60 (between       Below 40 (vendor
+ (0–100)9                notes 80 in            thresholds)             notes 20 in
+                         countertrend                                   countertrend
+                         examples)                                      examples)
+
+
+ Zero-Centered           +50 to +100            -50 to +50              -50 to -100
+ (-100 to +100)7                                (between active
+                                                thresholds)
+
+
+ Pair Heatmap            Above +15 (much        -2 to +2 (near          -15 to -2 (weaker);
+ Differential (Base -    stronger); +2 to +15   balance)                below -15 (much
+ Quote)6                 (moderate                                      weaker)
+                         advantage)
+
+Three operational safeguards help prevent common execution errors once a CSM is built. First,
+prioritize multi-timeframe alignment (H1, H4, and D1) rather than trading isolated M1 or M5
+spikes, since high-impact news releases distort short-lookback percentage changes and
+trigger rapid reversals7. Second, monitor for hidden portfolio concentration: going long
+EUR/USD, GBP/USD, and AUD/USD simultaneously because USD sits at the bottom of the meter
+looks like three trades, yet creates one concentrated short-USD bet; FxPro's guide advises
+reviewing combined risk whenever the same currency drives more than two open positions7.
+Third, do not apply a forex cross-basket formula to cryptocurrency pairs, because crypto
+markets lack an equivalent closed matrix of cross pairs and produce mathematically
+inconsistent readings7.
+
+Works cited
+
+  1.​ https://www.youtube.com/playlist?list=PLkKXeGegaatNAzbY5NHPp7g4OVv9R6si
+      W
+  2.​ https://youtube.com/playlist?list=PLkKXeGegaatNAzbY5NHPp7g4OVv9R6siW&si=
+      Kf4Fyccl94UX7eDg
+  3.​ Currency Strength Meter Calculation Guide | PDF - Scribd,
+      https://www.scribd.com/document/631780803/CSMeter-EA
+  4.​ How to Use a Forex Currency Strength Meter | ChartSnipe.com,
+      https://chartsnipe.com/blog/currency-strength-meter-guide
+  5.​ How to use Currency Strength Meter - full guide & FAQ | LiteFinance,
+      https://www.litefinance.org/blog/for-beginners/best-technical-indicators/currenc
+      y-strength-meter/
+  6.​ Forex Currency Strength Methodology: Formula & Scores,
+      https://forexvitals.com/articles/currency-strength-methodology
+  7.​ Forex Currency Strength Meter: Complete Trading Guide - FxPro,
+      https://www.fxpro.com/help-section/education/beginners/articles/forex-currency
+      -strength-meter-complete-trading-guide
+8.​ The Essential Guide to Currency Strength Meter - TradingwithRayner,
+     https://www.tradingwithrayner.com/currency-strength-meter/
+9.​ Currency Strength Meter Pro for MT4 - MQL5,
+     https://www.mql5.com/en/market/product/48464
+10.​MACD Currency Strength Meter - YouTube,
+     https://www.youtube.com/watch?v=6lcw5H-jMi4
+11.​ https://en.wikipedia.org/wiki/Currency_strength
+12.​Strong EUR or Weak USD ? See Which Side Is Really Moving,
+     https://www.youtube.com/watch?v=fOSkLbYkaYo
+13.​Unconventional Forex Trading - YouTube,
+     https://www.youtube.com/channel/UCRsw2sd6TAxaqW_kPlu5Fyg/videos
+14.​Currency Strength Meter Secrets [Increase your profit ... - YouTube,
+     https://www.youtube.com/watch?v=W9dBVtplHSc
+15.​Forex Trading me Currency strength meter kaise use ... - YouTube,
+     https://www.youtube.com/watch?v=q0fdw64zbKc
+16.​Forex Fire These Are My Key Levels & POIs For Next Week - YouTube,
+     https://www.youtube.com/watch?v=qNAoxPt1row
+17.​Python Currency Strength Meter for MT5 - YouTube,
+     https://www.youtube.com/watch?v=5breR1KSL88
+18.​FOREX - YouTube Music,
+     https://music.youtube.com/playlist?list=PL1qiorTJxzDZKuChSxWetBTFnhtNHvwrn
+19.​SublimeAlgo - YouTube, https://www.youtube.com/@sublimealgo/videos
+20.​Upgrade Your Forex Toolkit: Learn to Build a Currency Strength Meter,
+     https://www.youtube.com/watch?v=vdQtPqkx-AM
+21.​How to create your own live currency strength meter - YouTube,
+     https://www.youtube.com/watch?v=NYu7Q4fqprQ
+22.​HOW TO build your own CURRENCY STRENGTH meter? /w Bruno,
+     https://www.youtube.com/watch?v=J0aelUov9BY
+23.​RSI Heatmap Indicator for MT4 - FAST REVIEW - YouTube,
+     https://www.youtube.com/watch?v=JxSZoZQgZRM
+24.​Currency Strength Meter | Real-Time Forex Strength Analysis,
+     https://mqlblue.com/currency-strength-meter
+
