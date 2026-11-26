@@ -10,3 +10,6 @@ backend/data/
 !.env.example
 .vercel/
 *.sqlite3-*
+
+# Local prospective paper-trial data and daily reports
+monitoring/

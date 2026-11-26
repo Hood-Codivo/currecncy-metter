@@ -9,8 +9,9 @@ from zoneinfo import ZoneInfo
 import time
 
 from ..constants import CURRENCIES
-from ..schemas import PairReturn
-from .strength import strength
+from ..schemas import PairOHLC
+from .strength import strength, MODEL_SPEC, MINIMUM_GAP
+from .signals import enrich, candidate, exit_reason
 from .market_data import SYMBOLS, INTERVAL, DataError
 
 SESSION_DEFS = [
@@ -47,21 +48,28 @@ def observations(basket, lookback):
         raise DataError('Study requires stored candles for all 28 pairs. Fetch a complete basket first.')
     common = sorted(set.intersection(*(set(values) for values in basket.values())))
     common = [t for t in common if forex_week_open(t-INTERVAL/2)]
+    raw={}
+    for previous,timestamp in zip(common,common[1:]):
+        if timestamp-previous != INTERVAL: continue
+        pairs=[PairOHLC(base=s[:3],quote=s[4:],reference=basket[s][previous][3],
+                        open=basket[s][timestamp][0],high=basket[s][timestamp][1],
+                        low=basket[s][timestamp][2],close=basket[s][timestamp][3]) for s in SYMBOLS]
+        raw[timestamp]=strength(pairs)
     result = []
     for index in range(lookback, len(common)):
         window = common[index-lookback:index+1]
         if any(b-a != INTERVAL for a,b in zip(window,window[1:])):
             continue
         timestamp, reference = window[-1], window[0]
-        pairs = [PairReturn(base=s[:3], quote=s[4:], reference=basket[s][reference][3], close=basket[s][timestamp][3]) for s in SYMBOLS]
-        values = strength(pairs)
+        values = {c:mean(raw[t][c] for t in window[1:]) for c in CURRENCIES}
         ranks = {c:1+sum(v > values[c]+EPS for v in values.values()) for c in CURRENCIES}
         leaders = [c for c in CURRENCIES if abs(values[c]-max(values.values())) < EPS]
         laggards = [c for c in CURRENCIES if abs(values[c]-min(values.values())) < EPS]
         breadth = dict.fromkeys(CURRENCIES,0)
-        for p in pairs:
-            if p.close > p.reference * (1+EPS): breadth[p.base] += 1
-            if p.close < p.reference * (1-EPS): breadth[p.quote] += 1
+        for symbol in SYMBOLS:
+            direction=basket[symbol][timestamp][3]-basket[symbol][reference][3]
+            if direction>0: breadth[symbol[:3]]+=1
+            if direction<0: breadth[symbol[4:]]+=1
         previous = result[-1] if result and timestamp-result[-1]['t']==INTERVAL else None
         row = {'t':timestamp,'timestamp':iso(timestamp),'values':values,'ranks':ranks,'breadth':breadth,
                'strongest':leaders[0] if len(leaders)==1 else None,
@@ -78,7 +86,7 @@ def observations(basket, lookback):
             row['gap_change']=row['gap']-previous['gap']
             row['zero_crossings']=[{'currency':c,'direction':'positive' if values[c]>0 else 'negative'} for c in CURRENCIES if previous['values'][c]*values[c]<0]
         result.append(row)
-    return result
+    return enrich(result)
 
 
 def episodes(rows, field):
@@ -110,8 +118,8 @@ def paper_events(rows, basket, confirmation, minimum_gap, maximum_hold, cost_bps
     """One event on each new confirmed run. Events may overlap, not an equity backtest.
 
     Entry delayed one whole M15 bar after signal; fill is next bar's open after
-    that delay. Cancel if setup fails at the delay close. Exit at first observed
-    invalidation close or maximum hold; costs are a user-supplied round-trip model.
+    that delay. Cancel if setup fails at the delay close. Exit at the next available open after a stored direction flip or maximum hold;
+    costs are a user-supplied round-trip model.
     """
     events=[]
     run_pair=None
@@ -120,15 +128,14 @@ def paper_events(rows, basket, confirmation, minimum_gap, maximum_hold, cost_bps
     by_time={row['t']:row for row in rows}
     latest=rows[-1]['t']
     for row in rows:
-        pair=(row['strongest'],row['weakest'])
-        qualifies=all(pair) and row['gap'] >= minimum_gap
+        pair,qualifies=candidate(row,minimum_gap)
         if row['segment_start'] or pair != run_pair or not qualifies:
             run_length=0
             emitted=False
         run_pair=pair
         run_length=run_length+1 if qualifies else 0
         row['confirmation_closes']=run_length
-        row['rule_state']='confirmed' if run_length>=confirmation else 'building' if qualifies else 'below threshold / tied'
+        row['rule_state']='confirmed' if run_length>=confirmation else 'building' if qualifies else 'warming up' if not row['model_ready'] else 'candidate gap below threshold' if all(pair) else 'gates not aligned'
         if not qualifies or run_length<confirmation or emitted:
             continue
         emitted=True
@@ -141,7 +148,7 @@ def paper_events(rows, basket, confirmation, minimum_gap, maximum_hold, cost_bps
         signal=row['t']
         entry_t=signal+INTERVAL
         event={'signal_time':iso(signal),'t':signal,'strong':strong,'weak':weak,'symbol':symbol,
-               'direction':'long' if direction==1 else 'short','gap':row['gap'],
+               'direction':'long' if direction==1 else 'short','gap':row['candidate_gap'],
                'sessions':sessions_at(signal),'entry_time':None,'exit_time':None,'holding_minutes':None,
                'exit_reason':None,'return_pct':None,'entry_price':None,'exit_price':None,
                'status':'pending','forward_returns':{str(h):None for h in (15,30,60,120)}}
@@ -150,14 +157,15 @@ def paper_events(rows, basket, confirmation, minimum_gap, maximum_hold, cost_bps
         if check is None:
             event['status']='pending' if latest<entry_t else 'data gap'
             continue
-        still_valid=check['strongest']==strong and check['weakest']==weak and check['gap']>=minimum_gap
+        checked_pair,checked_valid=candidate(check,minimum_gap)
+        still_valid=checked_valid and checked_pair==(strong,weak)
         if not still_valid:
             event['status']='cancelled before entry'
             continue
         # Stored candles are keyed by close; this open occurs at signal+15m.
         entry_bar=basket[symbol].get(entry_t+INTERVAL)
-        if entry_bar is None or latest<entry_t+INTERVAL:
-            event['status']='pending'
+        if entry_bar is None or entry_t+INTERVAL not in by_time:
+            event['status']='pending' if latest<entry_t+INTERVAL else 'data gap'
             continue
         entry_price=entry_bar[0]
         event.update(entry_time=iso(entry_t),entry_price=entry_price,status='open / incomplete')
@@ -177,13 +185,11 @@ def paper_events(rows, basket, confirmation, minimum_gap, maximum_hold, cost_bps
             if point is None:
                 event['status']='data gap'
                 break
-            gap=point['values'][strong]-point['values'][weak]
-            reason = ('strength gap reversed' if gap<=0 else
-                      'leadership lost' if point['strongest']!=strong or point['weakest']!=weak else
-                      'gap below threshold' if gap<minimum_gap else
-                      'maximum holding time' if elapsed==maximum_hold else None)
+            reason = exit_reason(point,strong,weak,elapsed,maximum_hold)
             if reason:
-                exit_price=basket[symbol][t][3]
+                if t+INTERVAL>latest or t+INTERVAL not in by_time:
+                    break
+                exit_price=basket[symbol][t+INTERVAL][0]
                 event.update(status='closed',exit_time=iso(t),exit_price=exit_price,
                              holding_minutes=elapsed*15,exit_reason=reason,
                              return_pct=direction*(exit_price/entry_price-1)*100-cost_bps/100)
@@ -191,7 +197,7 @@ def paper_events(rows, basket, confirmation, minimum_gap, maximum_hold, cost_bps
     return events
 
 
-def build_study(basket, lookback=4, confirmation=2, minimum_gap=.03, maximum_hold=8, cost_bps=0, as_of=None):
+def build_study(basket, lookback=4, confirmation=2, minimum_gap=MINIMUM_GAP, maximum_hold=8, cost_bps=0, as_of=None):
     all_rows=observations(basket,lookback)
     available=[r['timestamp'] for r in all_rows]
     rows=[r for r in all_rows if as_of is None or r['t']<=as_of]
@@ -225,7 +231,7 @@ def build_study(basket, lookback=4, confirmation=2, minimum_gap=.03, maximum_hol
                          'positive_pct':100*sum(v>0 for v in values)/len(values) if values else None})
     last=rows[-1]
     closed=[e for e in events if e['status']=='closed']
-    return {'model':'rolling log-return basket, not verified T-WIN','lookback_bars':lookback,
+    return {'model':MODEL_SPEC['id'],'model_spec':MODEL_SPEC,'lookback_bars':lookback,
             'confirmation':confirmation,'minimum_gap':minimum_gap,'maximum_hold_bars':maximum_hold,'cost_bps':cost_bps,
             'available_timestamps':available,'rows':rows,'current':last,
             'current_leader_run':leaders[-1],'current_weakest_run':weak[-1],

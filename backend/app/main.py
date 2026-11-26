@@ -20,7 +20,7 @@ def create_app():
     access_token = os.environ.get('DASHBOARD_ACCESS_TOKEN', '')
     if production and len(access_token) < 32:
         raise RuntimeError('Production requires DASHBOARD_ACCESS_TOKEN with at least 32 characters.')
-    app = FastAPI(title='Currency Pulse API', version='0.3.0', lifespan=lifespan,
+    app = FastAPI(title='Currency Pulse API', version='0.4.0', lifespan=lifespan,
                   docs_url=None if production else '/docs',
                   redoc_url=None if production else '/redoc',
                   openapi_url=None if production else '/openapi.json')

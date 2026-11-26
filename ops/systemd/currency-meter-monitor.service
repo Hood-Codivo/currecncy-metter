@@ -1,0 +1,12 @@
+[Unit]
+Description=Currency meter frozen v2 forward paper monitoring
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/godwin/Downloads/AI_agent/currency-meter
+ExecStart=/home/godwin/Downloads/AI_agent/currency-meter/.venv/bin/python /home/godwin/Downloads/AI_agent/currency-meter/scripts/monitor.py --refresh
+TimeoutStartSec=25min
+Environment=PYTHONUNBUFFERED=1
+UMask=0077

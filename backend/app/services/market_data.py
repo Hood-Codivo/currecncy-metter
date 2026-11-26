@@ -7,13 +7,14 @@ import math
 import sqlite3
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from contextlib import contextmanager
 from pathlib import Path
 import httpx
 from ..config import api_key, DATA_DIR
-from ..schemas import PairReturn
-from .strength import strength
+from ..constants import CURRENCIES
+from .strength import MODEL_SPEC, UNIT
 
 SYMBOLS = ('AUD/CAD AUD/CHF AUD/JPY AUD/NZD AUD/USD CAD/CHF CAD/JPY '
            'CHF/JPY EUR/AUD EUR/CAD EUR/CHF EUR/GBP EUR/JPY EUR/NZD EUR/USD '
@@ -65,30 +66,26 @@ def parse_candles(payload, symbol, now):
     return candles
 
 
-def calculate_history(basket, baseline='basket', reference='previous_candle'):
-    if reference not in ('previous_candle', 'window_start'):
-        raise DataError('Unsupported reference mode.')
-    if set(basket) != set(SYMBOLS):
-        raise DataError('Complete 28-pair coverage is required.')
-    common = sorted(set.intersection(*(set(v) for v in basket.values())))
-    if len(common) < 2:
-        raise DataError('Not enough synchronized completed candles across all 28 pairs.')
-    common = common[-33:]
-    points = []
-    for i, timestamp in enumerate(common[1:], 1):
-        previous = common[i-1] if reference == 'previous_candle' else common[0]
-        # Never label a weekend/data gap return as a single M15 return.
-        if reference == 'previous_candle' and timestamp-previous != INTERVAL:
-            continue
-        pairs = [PairReturn(base=s[:3], quote=s[4:], reference=basket[s][previous][3], close=basket[s][timestamp][3]) for s in SYMBOLS]
-        points.append({'timestamp':datetime.fromtimestamp(timestamp, timezone.utc).isoformat(), 'values':strength(pairs,baseline)})
-    if not points:
-        raise DataError('No consecutive completed M15 candles are available.')
-    union = set.union(*(set(v) for v in basket.values()))
-    return {'points':points, 'reference':reference, 'reference_timestamp':datetime.fromtimestamp(common[0],timezone.utc).isoformat() if reference=='window_start' else None,
-            'latest_close':datetime.fromisoformat(points[-1]['timestamp']).timestamp(),
-            'excluded_unaligned_timestamps':len(union-set.intersection(*(set(v) for v in basket.values()))),
-            'gaps_in_window':sum(b-a != INTERVAL for a,b in zip(common,common[1:]))}
+def calculate_history(basket, baseline='basket', lookback=4):
+    from .study import observations
+    if baseline not in ['basket', *CURRENCIES] or lookback not in (1,4,16):
+        raise DataError('Unsupported baseline or smoothing window.')
+    rows=observations(basket,lookback)
+    if not rows:
+        raise DataError('Not enough synchronized completed candles for the OHLC model.')
+    points=[]
+    for row in rows[-32:]:
+        offset=0 if baseline=='basket' else row['values'][baseline]
+        points.append({'timestamp':row['timestamp'],
+                       'values':{c:v-offset for c,v in row['values'].items()},
+                       'oscillator':row['oscillator'],'direction_state':row['direction_state'],
+                       'model_ready':row['model_ready']})
+    common=set.intersection(*(set(v) for v in basket.values()))
+    union=set.union(*(set(v) for v in basket.values()))
+    return {'points':points,'model':MODEL_SPEC['id'],'model_spec':MODEL_SPEC,
+            'lookback_bars':lookback,'latest_close':rows[-1]['t'],
+            'excluded_unaligned_timestamps':len(union-common),
+            'gaps_in_window':sum(b['t']-a['t']!=INTERVAL for a,b in zip(rows[-32:],rows[-32:][1:]))}
 
 
 class MarketDataService:
@@ -101,6 +98,7 @@ class MarketDataService:
         self.progress = 0
         self.error = None
         self.running = False
+        self.refresh_token = None
 
     @contextmanager
     def db(self):
@@ -131,33 +129,49 @@ class MarketDataService:
         return row[0] if row else 0
 
     def status(self):
-        return {'configured':bool(self.key_loader()),'provider':'twelvedata','running':self.running,
+        return {'configured':bool(self.key_loader()),'provider':'twelvedata','running':self.running or self.metadata('refresh_lease',{}).get('expires',0)>time.time(),
                 'completed_pairs':self.progress,'total_pairs':28,'error':self.error,
                 'last_success':self.metadata('last_success'),'next_refresh_at':self.metadata('next_refresh_at',0),
                 'requests_today':self.requests_today(),'daily_request_budget':DAILY_BUDGET,
                 'request_spacing_seconds':REQUEST_SPACING,'has_snapshot':self.metadata('snapshot') is not None}
 
-    def start(self):
+    def start(self, outputsize=96):
+        if not isinstance(outputsize, int) or not 96 <= outputsize <= 5000:
+            raise DataError("History size must be between 96 and 5000 candles per pair.")
         with self.lock:
             if self.running:
                 return False
             if not self.key_loader():
                 raise DataError('TWELVE_DATA_API_KEY is not configured on the backend.')
-            if time.time() < self.metadata('next_refresh_at',0):
-                raise DataError('Refresh cooldown is active. Existing cached prices remain available.')
-            if self.requests_today()+28 > DAILY_BUDGET:
-                raise DataError('Currency meter daily request budget reached. Resets at midnight UTC.')
+            now=time.time()
+            token=uuid.uuid4().hex
+            # Serialize refresh reservations across dashboard and scheduled processes.
             with self.db() as db:
-                self.put(db,'next_refresh_at',time.time()+COOLDOWN)
+                db.execute('BEGIN IMMEDIATE')
+                def read(key,default):
+                    value=db.execute('SELECT value FROM metadata WHERE key=?',(key,)).fetchone()
+                    return json.loads(value[0]) if value else default
+                lease=read('refresh_lease',{})
+                if lease.get('expires',0)>now:
+                    raise DataError('Another process is collecting the basket. Cached prices remain available.')
+                if now<read('next_refresh_at',0):
+                    raise DataError('Refresh cooldown is active. Existing cached prices remain available.')
+                day=datetime.now(timezone.utc).date().isoformat()
+                usage=db.execute('SELECT requests FROM usage WHERE day=?',(day,)).fetchone()
+                if (usage[0] if usage else 0)+28>DAILY_BUDGET:
+                    raise DataError('Currency meter daily request budget reached. Resets at midnight UTC.')
+                self.put(db,'next_refresh_at',now+COOLDOWN)
+                self.put(db,'refresh_lease',{'token':token,'expires':now+1800})
+            self.refresh_token=token
             self.running=True
             self.progress=0
             self.error=None
             self.stop_event.clear()
-            self.thread=threading.Thread(target=self.refresh,daemon=True)
+            self.thread=threading.Thread(target=self.refresh,args=(outputsize,),daemon=True)
             self.thread.start()
             return True
 
-    def refresh(self):
+    def refresh(self, outputsize=96):
         basket={}
         try:
             # Header authentication avoids credentials appearing in URLs/access logs.
@@ -168,7 +182,7 @@ class MarketDataService:
                     with self.db() as db:
                         day=datetime.now(timezone.utc).date().isoformat()
                         db.execute('INSERT INTO usage VALUES (?,1) ON CONFLICT(day) DO UPDATE SET requests=requests+1',(day,))
-                    response=client.get('https://api.twelvedata.com/time_series',params={'symbol':symbol,'interval':'15min','outputsize':96,'timezone':'UTC','order':'ASC'})
+                    response=client.get('https://api.twelvedata.com/time_series',params={'symbol':symbol,'interval':'15min','outputsize':outputsize,'timezone':'UTC','order':'ASC'})
                     if response.status_code == 429:
                         raise DataError('Twelve Data rate limit reached; bot shares this key. Cached snapshot retained.')
                     if response.status_code != 200:
@@ -188,17 +202,26 @@ class MarketDataService:
         except Exception:
             self.error='Refresh failed. Last complete snapshot retained; inspect local service configuration.'
         finally:
+            if self.refresh_token:
+                with self.db() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    row=db.execute("SELECT value FROM metadata WHERE key='refresh_lease'").fetchone()
+                    if row and json.loads(row[0]).get('token')==self.refresh_token:
+                        db.execute("DELETE FROM metadata WHERE key='refresh_lease'")
+                self.refresh_token=None
             self.running=False
 
-    def history(self,baseline,reference):
-        snapshot=self.metadata('snapshot')
-        if not snapshot:
-            raise DataError('No complete live basket cached yet. Use Fetch live prices; initial collection takes about 7 minutes.')
-        basket={s:{int(t):v for t,v in rows.items()} for s,rows in snapshot.items()}
-        result=calculate_history(basket,baseline,reference)
+    def history(self,baseline,lookback=4):
+        basket={s:{} for s in SYMBOLS}
+        with self.db() as db:
+            for symbol,t,o,h,l,c in db.execute('SELECT symbol,closed,open,high,low,close FROM candles WHERE closed <= ? ORDER BY closed',(int(time.time()),)):
+                if symbol in basket: basket[symbol][t]=[o,h,l,c]
+        if any(not v for v in basket.values()):
+            raise DataError('No complete live basket cached yet. Use Fetch live prices.')
+        result=calculate_history(basket,baseline,lookback)
         age=max(0,time.time()-result.pop('latest_close'))
         return {**result,'mode':'live','provider':'twelvedata','timeframe':'M15','baseline':baseline,'coverage':28,
-                'unit':'log-return percentage units','stale':age>1800,'age_seconds':round(age),
+                'unit':UNIT,'stale':age>1800,'age_seconds':round(age),
                 'last_success':self.metadata('last_success')}
 
     def stop(self):

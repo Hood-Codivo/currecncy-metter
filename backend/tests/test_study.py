@@ -19,6 +19,15 @@ def fixture(n=48):
             basket[s][START+i*900]=[opened,max(opened,close),min(opened,close),close]
     return basket
 
+def directional_rows(basket, strong='EUR', weak='NZD'):
+    rows=observations(basket,1)
+    for row in rows:
+        row.update(candidate_strong=strong,candidate_weak=weak,candidate_gap=40,model_ready=True)
+        row['direction_state'][strong]=1
+        row['direction_state'][weak]=-1
+    return rows
+
+
 def test_roll_window_direction_and_ties():
     b=fixture()
     rows=observations(b,4)
@@ -26,7 +35,7 @@ def test_roll_window_direction_and_ties():
     assert rows[-1]['strongest']=='EUR'
     assert rows[-1]['weakest']=='NZD'
     assert rows[-1]['breadth']['EUR']==7
-    assert rows[-1]['values']['EUR']==pytest.approx(.14)
+    assert rows[-1]['values']['EUR']==pytest.approx(70)
     flat={s:{t:[1,1,1,1] for t in r} for s,r in b.items()}
     report=build_study(flat)
     assert report['current']['strongest'] is None
@@ -54,8 +63,8 @@ def test_episode_censoring_and_duration():
 
 def test_delayed_entry_cost_and_hold_limit():
     b=fixture()
-    report=build_study(b,lookback=1,confirmation=2,minimum_gap=0,maximum_hold=4,cost_bps=2)
-    event=report['events'][0]
+    events=paper_events(directional_rows(b),b,2,0,4,2)
+    event=events[0]
     signal=datetime.fromisoformat(event['signal_time']).timestamp()
     entry=datetime.fromisoformat(event['entry_time']).timestamp()
     assert entry==signal+900
@@ -64,7 +73,7 @@ def test_delayed_entry_cost_and_hold_limit():
     assert event['exit_reason']=='maximum holding time'
     gross=(event['exit_price']/event['entry_price']-1)*100
     assert event['return_pct']==pytest.approx(gross-.02)
-    assert report['horizons'][3]['samples']==1
+    assert event['forward_returns']['120'] is not None
 
 def test_confirmation_is_causal_and_future_data_does_not_leak():
     b=fixture()
@@ -82,17 +91,16 @@ def test_confirmation_is_causal_and_future_data_does_not_leak():
 
 def test_cancel_before_fill_and_exit_reversal():
     b=fixture()
-    rows=observations(b,1)
+    rows=directional_rows(b)
     original=deepcopy(rows)
-    rows[2]['strongest']='GBP'
+    rows[2]['candidate_strong']='GBP'
     events=paper_events(rows,b,2,0,8,0)
     assert events[0]['status']=='cancelled before entry'
     assert events[0]['entry_price'] is None
     rows=original
-    rows[3]['values']['EUR']=-1
-    rows[3]['values']['NZD']=1
+    rows[3]['direction_state']['EUR']=-1
     events=paper_events(rows,b,2,0,8,0)
-    assert events[0]['exit_reason']=='strength gap reversed'
+    assert events[0]['exit_reason']=='currency direction flipped'
     assert events[0]['holding_minutes']==15
 
 def test_dst_session_assignments():
@@ -108,13 +116,13 @@ def test_short_direction_and_pending_future():
     for s,rows in b.items():
         for t,vals in list(rows.items()):
             o,h,l,c=vals;rows[t]=[1/o,1/l,1/h,1/c]
-    report=build_study(b,lookback=1,confirmation=2,minimum_gap=0,maximum_hold=1)
-    event=report['events'][0]
+    rows=directional_rows(b,'NZD','EUR')
+    event=paper_events(rows,b,2,0,1,0)[0]
     assert event['symbol']=='EUR/NZD' and event['direction']=='short'
     assert event['return_pct']==pytest.approx(-(event['exit_price']/event['entry_price']-1)*100)
-    early=build_study(b,lookback=1,confirmation=2,minimum_gap=0,as_of=START+2*900)
-    assert early['events'][0]['status']=='pending'
-    assert all(h['samples']==0 for h in early['horizons'])
+    early=paper_events(rows[:2],b,2,0,1,0)
+    assert early[0]['status']=='pending'
+    assert all(v is None for v in early[0]['forward_returns'].values())
 
 def test_closed_weekend_records_are_excluded():
     from backend.app.services.study import forex_week_open
@@ -126,3 +134,13 @@ def test_closed_weekend_records_are_excluded():
     result=build_study(b)
     assert result['summary']['excluded_weekend_closes']==1
     assert all(r['t']!=sunday for r in result['rows'])
+
+
+def test_paper_entry_requires_complete_basket_at_fill():
+    b=fixture()
+    rows=directional_rows(b)
+    # Signal at bar 2, revalidate at 3, but fill bar 4 has incomplete basket.
+    rows=[r for r in rows if r['t']!=START+4*900]
+    events=paper_events(rows,b,2,0,8,0)
+    assert events[0]['entry_price'] is None
+    assert events[0]['status']=='data gap'

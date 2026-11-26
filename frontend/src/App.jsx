@@ -37,7 +37,7 @@ export default function App() {
   });
   const [mode, setMode] = useState('live');
   const [view, setView] = useState('study');
-  const [reference, setReference] = useState('previous_candle');
+  const [lookback, setLookback] = useState(4);
   const [baseline, setBaseline] = useState('basket');
   const [step, setStep] = useState(0);
   const [paused, setPaused] = useState(true);
@@ -79,13 +79,13 @@ export default function App() {
     setData(null);
     setError('');
     const url = mode === 'live'
-      ? `/api/market/strength?baseline=${baseline}&reference=${reference}`
+      ? `/api/market/strength?baseline=${baseline}&lookback=${lookback}`
       : `/api/strength?baseline=${baseline}&step=${step}`;
     readJson(url, { signal: controller.signal }).then(setData).catch(e => {
       if (e.name !== 'AbortError') { setError(e.message); setPaused(true); }
     });
     return () => controller.abort();
-  }, [mode, baseline, reference, step, status?.last_success]);
+  }, [mode, baseline, lookback, step, status?.last_success]);
 
   async function refresh() {
     setRequesting(true);
@@ -110,7 +110,7 @@ export default function App() {
     <main>
       <div className="heading"><div><h1>The market, in perspective.</h1><p>Eight currencies · 28 pairs · M15 analysis</p></div>
         <div className="toolbar">
-          <label>Source <select value={mode} onChange={e => { setMode(e.target.value); setPaused(true); if(e.target.value==='demo')setView('monitor'); }}><option value="live">Twelve Data</option><option value="demo">Simulated demo</option></select></label>
+          <label>Source <select aria-label="Source" value={mode} onChange={e => { setMode(e.target.value); setPaused(true); if(e.target.value==='demo')setView('monitor'); }}><option value="live">Twelve Data</option><option value="demo">Simulated demo</option></select></label>
           <label>Timezone <select value={zone} onChange={e => setZone(e.target.value)}>{zones.map(z => <option key={z}>{z}</option>)}</select></label>
           {mode === 'demo' && <><button onClick={() => setPaused(!paused)}>{paused ? '▶ Play demo' : 'Ⅱ Pause demo'}</button><button onClick={() => setStep(s => (s + 1) % 10001)}>Next candle</button></>}
         </div>
@@ -138,10 +138,10 @@ export default function App() {
       </div>
       {error && <p role="alert" style={{ color: '#ed7f91', marginBottom: 16 }}>{error}</p>}
       <div className="layout"><section className="panel">
-        <div className="panelhead"><div><h2>Currency strength over time</h2><p>Log-return percentage units · {mode === 'demo' ? 'fixed demo origin' : reference === 'previous_candle' ? 'each candle vs previous M15 close' : 'relative to first close in displayed window'}</p></div>
-          <label>Baseline <select value={baseline} onChange={e => setBaseline(e.target.value)}><option value="basket">Basket</option>{currencies.map(c => <option key={c}>{c}</option>)}</select></label>
+        <div className="panelhead"><div><h2>Currency strength over time</h2><p>OHLC pressure points · experimental v2 · {mode==='demo'?4:lookback} bar smoothing</p></div>
+          <label>Baseline <select aria-label="Baseline" value={baseline} onChange={e => setBaseline(e.target.value)}><option value="basket">Basket</option>{currencies.map(c => <option key={c}>{c}</option>)}</select></label>
         </div>
-        {mode === 'live' && <label style={{ display: 'block', padding: '0 23px 10px' }}>Return reference <select value={reference} onChange={e => setReference(e.target.value)}><option value="previous_candle">Previous M15 close</option><option value="window_start">Window starting close</option></select></label>}
+        {mode === 'live' && <label style={{ display: 'block', padding: '0 23px 10px' }}>Smoothing window <select aria-label="Smoothing window" value={lookback} onChange={e => setLookback(Number(e.target.value))}><option value={1}>15 minutes</option><option value={4}>1 hour</option><option value={16}>4 hours</option></select></label>}
         {!data ? <p style={{ padding: 24 }}>{error ? 'No chart data available for this source.' : 'Loading calculations…'}</p> : <svg viewBox="0 0 900 380" role="img" aria-label="Currency strength chart">
           {[-1, -.5, 0, .5, 1].map(v => <g key={v}><line x1="60" x2="850" y1={170 - v * 140} y2={170 - v * 140} stroke="#304154" /><text x="8" y={174 - v * 140} fill="#8695a7" fontSize="11">{(v * max).toFixed(2)}</text></g>)}
           {currencies.map((c, k) => !hidden.includes(c) && <polyline key={c} points={points.map((p, i) => `${60 + i * 790 / Math.max(1, points.length - 1)},${170 - p.values[c] / max * 140}`).join(' ')} fill="none" stroke={colors[k]} strokeWidth="2.4"><title>{c}: {latest?.[c].toFixed(4)}</title></polyline>)}
@@ -153,7 +153,7 @@ export default function App() {
         {data?.excluded_unaligned_timestamps > 0 && <p className="method">{data.excluded_unaligned_timestamps} unmatched timestamp(s) excluded to keep all 28 pairs synchronized.</p>}
       </section>
       <section className="panel"><div className="panelhead"><div><h2>Relative strength ranking</h2><p>Signed values · selected baseline</p></div></div><div className="meters">{ranked.map(r => <div className="meter" key={r.c}><div className="meterlabel"><strong>{r.c}</strong><span>{r.value >= 0 ? '+' : ''}{r.value.toFixed(3)}</span></div><div className="track"><div className="fill" style={{ background: colors[r.i], width: `${Math.abs(r.value) / max * 50}%`, marginLeft: `${r.value < 0 ? 50 - Math.abs(r.value) / max * 50 : 50}%` }} /></div></div>)}</div></section></div>
-      <section className="panel" style={{ marginTop: 20 }}><div className="panelhead"><h2>Calculation model</h2></div><div className="method">Pair return = 100 × ln(close / reference). Currency strength = sum of signed returns across seven counterparts ÷ 8, the complete-basket least-squares solution. The selected baseline is subtracted from every currency. This is our documented research model, not a verified T-WIN formula.<br />{mode === 'live' ? 'Only synchronized completed M15 candles from Twelve Data are used. Missing pairs block snapshot replacement. Fetching is manual and paced; no order execution is connected.' : 'Demo prices are synthetic and anchored to 6 November 2026. Each demo step advances 15 minutes. Demo values are never used as a fallback for provider failures.'}</div></section>
+      <section className="panel" style={{ marginTop: 20 }}><div className="panelhead"><h2>Calculation model</h2></div><div className="method">OHLC pressure v2 combines 40% normalized candle body, 40% normalized close-to-close movement and 20% wick imbalance in log-price space. Signed pair scores are aggregated across seven counterparts ÷ 8 and averaged over the selected smoothing window. The selected baseline is subtracted from every currency. A currency-level EMA oscillator and recent-turn AND gates drive the study entries. This is an experimental model inspired by the research, not a verified T-WIN formula.<br />{mode === 'live' ? 'Only synchronized completed M15 candles from Twelve Data are used. Missing pairs block snapshot replacement. Fetching is manual and paced; no order execution is connected.' : 'Demo prices are synthetic and anchored to 2 November 2026. Each demo step advances 15 minutes. Demo values are never used as a fallback for provider failures.'}</div></section>
       </>}
     </main>
   </>;
